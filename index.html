@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>RoyaleJS - P2P Battle Royale</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', sans-serif; background: #111; color: white; user-select: none; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        #menu {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(20, 20, 25, 0.95); padding: 30px; border-radius: 12px;
+            border: 1px solid #444; pointer-events: auto; text-align: center; width: 350px;
+        }
+        input, select, button {
+            width: 100%; padding: 10px; margin: 8px 0; border-radius: 6px; border: none; font-size: 14px; box-sizing: border-box;
+        }
+        button { background: #e63946; color: white; font-weight: bold; cursor: pointer; transition: 0.2s; }
+        button:hover { background: #ff4d5a; }
+        #hud { display: none; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%; width: 16px; height: 16px;
+            transform: translate(-50%, -50%); pointer-events: none;
+        }
+        #crosshair::before, #crosshair::after { content: ''; position: absolute; background: #0f0; }
+        #crosshair::before { top: 7px; left: 0; width: 16px; height: 2px; }
+        #crosshair::after { top: 0; left: 7px; width: 2px; height: 16px; }
+        #scope-overlay {
+            display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: radial-gradient(circle, transparent 25%, black 26%);
+        }
+        #stats { position: absolute; bottom: 20px; left: 20px; font-size: 18px; background: rgba(0,0,0,0.6); padding: 15px; border-radius: 8px; }
+        #top-bar { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.6); padding: 10px 20px; border-radius: 8px; }
+        .badge { background: #f4a261; color: #000; padding: 2px 8px; border-radius: 4px; font-weight: bold; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+</head>
+<body>
+
+<div id="ui-layer">
+    <!-- Main Lobby Menu -->
+    <div id="menu">
+        <h2>ROYALE.JS</h2>
+        <p>Level: <span id="lvl-disp" class="badge">1</span> | XP: <span id="xp-disp">0</span></p>
+        <p id="prizes-disp" style="font-size: 12px; color: #aaa;">Unlocked Skins: Default</p>
+
+        <label>Select Weapon & Scope:</label>
+        <select id="weapon-select">
+            <option value="ar">Assault Rifle (2x Holo Scope)</option>
+            <option value="sniper">Sniper Rifle (6x Long Scope)</option>
+            <option value="smg">SMG (1.5x Red Dot)</option>
+        </select>
+
+        <label>Select Character Skin:</label>
+        <select id="skin-select">
+            <option value="#3a86ff">Cobalt Blue (Default)</option>
+            <option value="#ff006e">Neon Crimson (Win 1 Game)</option>
+            <option value="#ffbe0b">Champion Gold (Win 3 Games)</option>
+        </select>
+
+        <hr style="border-color: #333;">
+        <p style="font-size: 12px;">Your Room ID: <b id="my-id">Generating...</b></p>
+        <input type="text" id="join-id" placeholder="Paste Friend's Room ID to Join">
+        <button id="join-btn">Join Friend's Arena</button>
+        <button id="host-btn" style="background: #2a9d8f;">Start Solo / Host Arena</button>
+    </div>
+
+    <!-- In-Game HUD -->
+    <div id="hud">
+        <div id="scope-overlay"></div>
+        <div id="crosshair"></div>
+        <div id="top-bar">Zone Radius: <span id="zone-disp">100</span>m | Alive: <span id="alive-disp">1</span></div>
+        <div id="stats">
+            HP: <span id="hp-disp">100</span> | Weapon: <span id="wep-disp">AR</span><br>
+            <small>[WASD] Move | [Space] Jump | [Right-Click] Scope | [Left-Click] Shoot</small>
+        </div>
+    </div>
+</div>
+
+<script>
+// --- 1. PROGRESSION & PRIZES (LOCAL STORAGE) ---
+let playerData = JSON.parse(localStorage.getItem('royaleData')) || { xp: 0, wins: 0 };
+
+function updateProgressionUI() {
+    const level = Math.floor(playerData.xp / 500) + 1;
+    document.getElementById('lvl-disp').innerText = level;
+    document.getElementById('xp-disp').innerText = playerData.xp;
+    
+    const skinSelect = document.getElementById('skin-select');
+    skinSelect.options[1].disabled = playerData.wins < 1;
+    skinSelect.options[2].disabled = playerData.wins < 3;
+
+    let unlocked = ['Cobalt Blue'];
+    if (playerData.wins >= 1) unlocked.push('Neon Crimson');
+    if (playerData.wins >= 3) unlocked.push('Champion Gold');
+    document.getElementById('prizes-disp').innerText = 'Prizes Unlocked: ' + unlocked.join(', ');
+}
+updateProgressionUI();
+
+function awardVictory() {
+    playerData.xp += 500;
+    playerData.wins += 1;
+    localStorage.setItem('royaleData', JSON.stringify(playerData));
+    alert("VICTORY ROYALE! +500 XP & New Skin Progress Unlocked!");
+    location.reload();
+}
+
+// --- 2. WEAPON CONFIGURATIONS ---
+const WEAPONS = {
+    ar: { name: "Assault Rifle", damage: 25, zoomFov: 40, fireRate: 150, color: 0x333333 },
+    sniper: { name: "Sniper Rifle", damage: 85, zoomFov: 15, fireRate: 1000, color: 0x1b4332 },
+    smg: { name: "SMG", damage: 16, zoomFov: 55, fireRate: 80, color: 0x4a4e69 }
+};
+let currentWeapon = WEAPONS.ar;
+let isScoped = false;
+let lastShot = 0;
+
+// --- 3. THREE.JS BATTLE ROYALE ARENA ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 20, 180);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// Lighting
+const light = new THREE.DirectionalLight(0xffffff, 1);
+light.position.set(50, 100, 50);
+scene.add(light);
+scene.add(new THREE.AmbientLight(0x404040));
+
+// Arena Floor
+const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(300, 300),
+    new THREE.MeshStandardMaterial({ color: 0x386641 })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+// Hunger Games Cornucopia & Cover Crates
+const obstacles = [];
+function createCrate(x, y, z, w, h, d, color = 0x8d5524) {
+    const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({ color })
+    );
+    mesh.position.set(x, y, z);
+    scene.add(mesh);
+    obstacles.push(mesh);
+}
+createCrate(0, 2, 0, 10, 4, 10, 0xbc6c25);
+for (let i = 0; i < 40; i++) {
+    createCrate((Math.random() - 0.5) * 160, 1.5, (Math.random() - 0.5) * 160, 4, 3, 4);
+}
+
+// Shrinking Danger Zone Ring
+let zoneRadius = 100;
+const zoneGeo = new THREE.RingGeometry(zoneRadius - 0.5, zoneRadius, 64);
+const zoneMat = new THREE.MeshBasicMaterial({ color: 0xff0000, side: THREE.DoubleSide });
+const zoneMesh = new THREE.Mesh(zoneGeo, zoneMat);
+zoneMesh.rotation.x = -Math.PI / 2;
+zoneMesh.position.y = 0.2;
+scene.add(zoneMesh);
+
+// First-Person Gun Model
+const gunGroup = new THREE.Group();
+const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.2, 0.8), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+const scopeMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.25), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+scopeMesh.rotation.x = Math.PI / 2;
+scopeMesh.position.set(0, 0.14, 0);
+gunGroup.add(gunBody, scopeMesh);
+gunGroup.position.set(0.3, -0.25, -0.5);
+camera.add(gunGroup);
+scene.add(camera);
+
+// --- 4. PEERJS MULTIPLAYER NETWORKING ---
+const peer = new Peer();
+let connections = [];
+let remotePlayers = {};
+let mySkin = "#3a86ff";
+
+peer.on('open', id => {
+    document.getElementById('my-id').innerText = id;
+});
+
+peer.on('connection', conn => {
+    setupConnection(conn);
+});
+
+function setupConnection(conn) {
+    connections.push(conn);
+    conn.on('data', data => {
+        if (data.type === 'move') {
+            if (!remotePlayers[conn.peer]) {
+                const mat = new THREE.MeshStandardMaterial({ color: data.skin });
+                const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), mat);
+                scene.add(mesh);
+                remotePlayers[conn.peer] = { mesh, hp: 100 };
+                updateAliveDisplay();
+            }
+            remotePlayers[conn.peer].mesh.position.set(data.x, data.y - 0.5, data.z);
+            remotePlayers[conn.peer].mesh.rotation.y = data.ry;
+        }
+        if (data.type === 'hit' && data.target === peer.id) {
+            takeDamage(data.damage);
+        }
+        if (data.type === 'eliminated') {
+            if (remotePlayers[conn.peer]) {
+                scene.remove(remotePlayers[conn.peer].mesh);
+                delete remotePlayers[conn.peer];
+            }
+            checkWinCondition();
+        }
+    });
+    conn.on('close', () => {
+        if (remotePlayers[conn.peer]) {
+            scene.remove(remotePlayers[conn.peer].mesh);
+            delete remotePlayers[conn.peer];
+            updateAliveDisplay();
+        }
+    });
+}
+
+function broadcast(msg) {
+    connections.forEach(c => { if (c.open) c.send(msg); });
+}
+
+// --- 5. PLAYER CONTROLS, SCOPES & SHOOTING ---
+let hp = 100;
+let gameActive = false;
+let velocityY = 0;
+let canJump = true;
+const keys = {};
+
+document.addEventListener('keydown', e => keys[e.code] = true);
+document.addEventListener('keyup', e => keys[e.code] = false);
+
+document.addEventListener('mousemove', e => {
+    if (!gameActive || document.pointerLockElement !== renderer.domElement) return;
+    const sensitivity = isScoped ? 0.0008 : 0.002;
+    camera.rotation.order = 'YXZ';
+    camera.rotation.y -= e.movementX * sensitivity;
+    camera.rotation.x -= e.movementY * sensitivity;
+    camera.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, camera.rotation.x));
+});
+
+document.addEventListener('mousedown', e => {
+    if (!gameActive) return;
+    if (document.pointerLockElement !== renderer.domElement) {
+        renderer.domElement.requestPointerLock();
+        return;
+    }
+    if (e.button === 2) {
+        isScoped = !isScoped;
+        camera.fov = isScoped ? currentWeapon.zoomFov : 75;
+        camera.updateProjectionMatrix();
+        document.getElementById('scope-overlay').style.display = isScoped ? 'block' : 'none';
+        gunGroup.visible = !isScoped;
+    } else if (e.button === 0) {
+        shoot();
+    }
+});
+document.addEventListener('contextmenu', e => e.preventDefault());
+
+function shoot() {
+    const now = Date.now();
+    if (now - lastShot < currentWeapon.fireRate) return;
+    lastShot = now;
+
+    gunGroup.position.z = -0.4;
+    setTimeout(() => gunGroup.position.z = -0.5, 60);
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+
+    const enemyMeshes = Object.values(remotePlayers).map(p => p.mesh);
+    const hits = raycaster.intersectObjects(enemyMeshes);
+
+    if (hits.length > 0) {
+        const hitMesh = hits[0].object;
+        for (const [peerId, playerObj] of Object.entries(remotePlayers)) {
+            if (playerObj.mesh === hitMesh) {
+                broadcast({ type: 'hit', target: peerId, damage: currentWeapon.damage });
+            }
+        }
+    }
+}
+
+function takeDamage(amount) {
+    hp = Math.max(0, hp - amount);
+    document.getElementById('hp-disp').innerText = Math.ceil(hp);
+    if (hp <= 0 && gameActive) {
+        gameActive = false;
+        broadcast({ type: 'eliminated' });
+        alert("You were eliminated! Better luck next tribute.");
+        location.reload();
+    }
+}
+
+function updateAliveDisplay() {
+    const aliveCount = Object.keys(remotePlayers).length + 1;
+    document.getElementById('alive-disp').innerText = aliveCount;
+    return aliveCount;
+}
+
+function checkWinCondition() {
+    const aliveCount = updateAliveDisplay();
+    if (aliveCount === 1 && gameActive) {
+        gameActive = false;
+        awardVictory();
+    }
+}
+
+// --- 6. START GAME & MAIN LOOP ---
+function startGame() {
+    currentWeapon = WEAPONS[document.getElementById('weapon-select').value];
+    mySkin = document.getElementById('skin-select').value;
+    gunBody.material.color.setHex(currentWeapon.color);
+    document.getElementById('wep-disp').innerText = currentWeapon.name;
+
+    const angle = Math.random() * Math.PI * 2;
+    camera.position.set(Math.cos(angle) * 35, 1.8, Math.sin(angle) * 35);
+
+    document.getElementById('menu').style.display = 'none';
+    document.getElementById('hud').style.display = 'block';
+    renderer.domElement.requestPointerLock();
+    gameActive = true;
+}
+
+document.getElementById('host-btn').onclick = startGame;
+document.getElementById('join-btn').onclick = () => {
+    const friendId = document.getElementById('join-id').value.trim();
+    if (!friendId) return alert("Enter a Room ID!");
+    const conn = peer.connect(friendId);
+    setupConnection(conn);
+    startGame();
+};
+
+function animate() {
+    requestAnimationFrame(animate);
+
+    if (gameActive) {
+        const speed = isScoped ? 0.08 : 0.18;
+        const forward = new THREE.Vector3(-Math.sin(camera.rotation.y), 0, -Math.cos(camera.rotation.y));
+        const right = new THREE.Vector3(Math.cos(camera.rotation.y), 0, -Math.sin(camera.rotation.y));
+
+        if (keys['KeyW']) camera.position.addScaledVector(forward, speed);
+        if (keys['KeyS']) camera.position.addScaledVector(forward, -speed);
+        if (keys['KeyA']) camera.position.addScaledVector(right, -speed);
+        if (keys['KeyD']) camera.position.addScaledVector(right, speed);
+
+        if (keys['Space'] && canJump) { velocityY = 0.25; canJump = false; }
+        camera.position.y += velocityY;
+        velocityY -= 0.015;
+        if (camera.position.y <= 1.8) { camera.position.y = 1.8; velocityY = 0; canJump = true; }
+
+        if (zoneRadius > 10) {
+            zoneRadius -= 0.015;
+            zoneMesh.scale.set(zoneRadius / 100, zoneRadius / 100, 1);
+            document.getElementById('zone-disp').innerText = Math.round(zoneRadius);
+        }
+        const distFromCenter = Math.hypot(camera.position.x, camera.position.z);
+        if (distFromCenter > zoneRadius) takeDamage(0.15);
+
+        broadcast({
+            type: 'move',
+            x: camera.position.x,
+            y: camera.position.y,
+            z: camera.position.z,
+            ry: camera.rotation.y,
+            skin: mySkin
+        });
+    }
+
+    renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
